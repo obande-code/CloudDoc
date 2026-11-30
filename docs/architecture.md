@@ -421,6 +421,10 @@ Celery/Django ecosystem is mature. FastAPI is faster to type but would require b
 throttling and admin tooling. *Trade-off:* higher cold-start and per-request overhead, acceptable at
 our NFR targets.
 
+> **Superseded 2026-11-30:** at the project owner's request the API is implemented with FastAPI. The
+> rest of this document (async workers, PostgreSQL, object storage, state machine) still applies;
+> only the web framework decision changes.
+
 **ADR-002 — Asynchronous Celery workers, not in-request processing.**
 Extraction of a 20 MB PDF can take seconds and can fail; blocking a request thread couples API
 latency to parser health. *Trade-off:* eventual consistency — clients must poll. Accepted and

@@ -57,15 +57,22 @@ The major version is in the path and changes only for breaking changes. Within `
 
 ### 2.2 Authentication
 
-All endpoints except `auth/register`, `auth/login`, `auth/refresh`, `healthz`, `readyz` require:
+All endpoints except `auth/register`, `auth/login`, `healthz`, `readyz` require:
 
 ```
 Authorization: Bearer <access_token>
 ```
 
-- Access token: JWT, HS256/RS256, 15 minute TTL, claims `sub` (user ID), `role`, `exp`, `jti`.
-- Refresh token: 7 day TTL, rotated on every use, single-use.
-- Missing/expired token → `401` code `NOT_AUTHENTICATED`; invalid signature → `401` `TOKEN_INVALID`.
+- Access token: JWT, HS256, 15 minute TTL, claims `sub` (user ID), `role`, `typ`, `iss`, `aud`,
+  `iat`, `exp`, `jti`. Claims are informational: the user and their membership are re-read on
+  every request.
+- Refresh token: opaque, single-use, 7-day TTL. `POST /auth/refresh` rotates it; presenting a
+  used token revokes the whole session family (`401 TOKEN_REVOKED`).
+- `POST /auth/logout` invalidates the presented access token immediately and revokes the refresh
+  family when `refresh_token` is included in the body.
+- Missing token → `401` `NOT_AUTHENTICATED`; expired token → `401` `TOKEN_EXPIRED`; bad
+  signature, issuer, audience or claims → `401` `TOKEN_INVALID`. All `401` responses include
+  `WWW-Authenticate: Bearer`.
 
 ### 2.3 Request headers
 
@@ -153,8 +160,13 @@ A single error shape for every failure:
 
 ### 2.7 Rate limits
 
-Per user: 600 requests/min general, 60 uploads/min, 20 auth attempts/5 min per IP.
-Responses include `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`.
+Per client IP: 600 requests/min general. Failed logins: 20 per 5 min per IP + email, cleared by
+a successful login. Registrations: 20 per 5 min per IP. Health probes are exempt.
+
+A throttled request returns `429` code `RATE_LIMITED` with `Retry-After` (seconds) and
+`details.retry_after`. Counters live in Redis when `CLOUDDOC_REDIS_URL` is set, so all workers and
+replicas share one window; without it (or during a Redis outage) they are per process. See
+[security.md](./security.md) §6.
 
 ---
 

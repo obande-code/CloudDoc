@@ -9,6 +9,11 @@ delete completed tasks — the history is part of the record.
 
 **Last updated:** 2026-11-30
 
+> **Stack note (2026-11-30):** implementation moved to FastAPI at the project owner's request, so
+> ADR-001 in [`docs/architecture.md`](docs/architecture.md) is superseded. Task text that names
+> Django/DRF stays as the original plan of record until the tracker is re-baselined; milestones,
+> requirements and acceptance criteria are unchanged.
+
 ---
 
 ## Summary
@@ -16,12 +21,12 @@ delete completed tasks — the history is part of the record.
 | Milestone | Tasks | Done | In progress | Remaining |
 |---|:--:|:--:|:--:|:--:|
 | M0 — Foundation | 11 | 6 | 0 | 5 |
-| M1 — Identity | 7 | 0 | 0 | 7 |
+| M1 — Identity | 7 | 6 | 0 | 1 |
 | M2 — Projects | 6 | 0 | 0 | 6 |
 | M3 — Documents | 11 | 0 | 0 | 11 |
 | M4 — Processing | 12 | 0 | 0 | 12 |
-| M5 — Hardening | 7 | 0 | 0 | 7 |
-| **Total** | **54** | **6** | **0** | **48** |
+| M5 — Hardening | 7 | 1 | 0 | 6 |
+| **Total** | **54** | **13** | **0** | **41** |
 
 ---
 
@@ -54,13 +59,16 @@ Goal: every request is attributable to a user with a role.
 
 | ID | Task | Refs | Status | PR |
 |---|---|---|---|---|
-| T-012 | `User` model: email as username, `platform_role`, `is_active` | FR-AUTH-01, FR-AUTH-04 | todo | — |
-| T-013 | Registration endpoint with password policy | FR-AUTH-01, US-AUTH-01 | todo | — |
-| T-014 | Login with JWT access/refresh (simplejwt) | FR-AUTH-02 | todo | — |
-| T-015 | Refresh rotation + blacklist on logout | FR-AUTH-05 | todo | — |
+| T-012 | `User` model: email as username, `platform_role`, `is_active` | FR-AUTH-01, FR-AUTH-04 | done | — |
+| T-013 | Registration endpoint with password policy | FR-AUTH-01, US-AUTH-01 | done | — |
+| T-014 | Login with JWT access/refresh (simplejwt) | FR-AUTH-02 | done | — |
+| T-015 | Refresh rotation + blacklist on logout | FR-AUTH-05 | done | — |
 | T-016 | `/auth/me` read and update; password change revokes sessions | FR-AUTH-06 | todo | — |
-| T-017 | Role permission classes (`admin` vs `member`) | FR-AUTH-04 | todo | — |
-| T-018 | Login throttling and generic failure responses | NFR security | todo | — |
+| T-017 | Role permission classes (`admin` vs `member`) | FR-AUTH-04 | done | — |
+| T-018 | Login throttling and generic failure responses | NFR security | done | — |
+
+**Status note:** T-014/T-015 ship HS256 access tokens (PyJWT) plus opaque, single-use refresh
+tokens with family reuse detection and logout revocation. See `docs/security.md` §5.
 
 **Deferred:** password reset email flow (FR-AUTH-07) until transactional email is chosen.
 
@@ -140,7 +148,7 @@ Goal: meet the NFR targets and ship `v0.1.0`.
 | T-049 | OpenAPI schema committed, CI diff check, docs page | API §7 | todo | — |
 | T-050 | Load test: read, status poll, 10 MB upload p95 targets | NFR perf | todo | — |
 | T-051 | Backup and restore rehearsal for Postgres + object storage | NFR availability | todo | — |
-| T-052 | Security review pass: authz matrix, upload surface, secrets | NFR security | todo | — |
+| T-052 | Security review pass: authz matrix, upload surface, secrets | NFR security | done | — |
 | T-053 | Deployment runbook and rollback procedure | ADR-008 | todo | — |
 | T-054 | Changelog and `v0.1.0` tag | — | todo | — |
 

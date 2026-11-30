@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     # Redis is the primary limiter store when set; without it, counters are per process.
     redis_url: str | None = None
     rate_limit_redis_prefix: str = "clouddoc:ratelimit"
+    celery_broker_url: str = "redis://127.0.0.1:6379/1"
     # Only enable when a trusted reverse proxy sets X-Forwarded-For.
     trust_forwarded_for: bool = False
 

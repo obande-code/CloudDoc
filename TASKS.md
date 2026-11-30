@@ -20,13 +20,13 @@ delete completed tasks — the history is part of the record.
 
 | Milestone | Tasks | Done | In progress | Remaining |
 |---|:--:|:--:|:--:|:--:|
-| M0 — Foundation | 11 | 6 | 0 | 5 |
+| M0 — Foundation | 11 | 8 | 1 | 2 |
 | M1 — Identity | 7 | 6 | 0 | 1 |
 | M2 — Projects | 6 | 0 | 0 | 6 |
 | M3 — Documents | 11 | 0 | 0 | 11 |
-| M4 — Processing | 12 | 0 | 0 | 12 |
+| M4 — Processing | 12 | 0 | 1 | 11 |
 | M5 — Hardening | 7 | 1 | 0 | 6 |
-| **Total** | **54** | **13** | **0** | **41** |
+| **Total** | **54** | **15** | **2** | **37** |
 
 ---
 
@@ -43,10 +43,14 @@ Goal: a repository a new contributor can clone, run, and trust.
 | T-005 | Establish branching and commit conventions | — | done | — |
 | T-006 | Create README and task tracker | — | done | — |
 | T-007 | Scaffold Django project, settings split, `pyproject.toml` | ADR-008 | todo | — |
-| T-008 | Docker Compose: postgres, redis, minio, api, worker | — | todo | — |
-| T-009 | Add CI: ruff, mypy, pytest, migration check, OpenAPI schema diff | — | todo | — |
-| T-010 | Health endpoints `/healthz` and `/readyz` with dependency checks | FR-OPS-01 | todo | — |
+| T-008 | Docker Compose: postgres, redis, minio, api, worker | — | done | — |
+| T-009 | Add CI: ruff, mypy, pytest, migration check, OpenAPI schema diff | — | in-progress | — |
+| T-010 | Health endpoints `/healthz` and `/readyz` with dependency checks | FR-OPS-01 | done | — |
 | T-011 | Structured JSON logging + `X-Request-ID` middleware | FR-OPS-02 | todo | — |
+
+**Status note:** T-008 ships PostgreSQL, Redis, MinIO (private bucket bootstrap), the API, a Celery
+worker and one-shot migrations, with persistent volumes and health checks. T-009 now runs ruff,
+pytest and the Alembic drift check against PostgreSQL; mypy and the OpenAPI diff remain.
 
 **M0 exit criteria:** `docker compose up` serves `/readyz` green; CI runs lint, types and tests on
 every PR; a new contributor can go from clone to passing tests using the README alone.
@@ -124,7 +128,7 @@ Goal: work leaves the request path and status becomes trustworthy.
 | T-037 | `StatusEvent` append-only table and transition writer | FR-STAT-03 | todo | — |
 | T-038 | `/documents/{id}/status` with revision + 5 s cache | FR-STAT-05/06 | todo | — |
 | T-039 | `/documents/{id}/history` cursor-paginated | FR-STAT-04 | todo | — |
-| T-040 | Celery wiring, queues (`default`, `processing`), time limits | FR-PROC-02/05 | todo | — |
+| T-040 | Celery wiring, queues (`default`, `processing`), time limits | FR-PROC-02/05 | in-progress | — |
 | T-041 | `process_document` task skeleton with stale-revision guard | FR-PROC-05 | todo | — |
 | T-042 | PDF extractor (title, author, page count) | FR-META-03 | todo | — |
 | T-043 | DOCX / XLSX / CSV extractors | FR-META-03 | todo | — |
@@ -132,6 +136,9 @@ Goal: work leaves the request path and status becomes trustworthy.
 | T-045 | Retry with exponential backoff and `last_error` capture | FR-PROC-03 | todo | — |
 | T-046 | Reprocess and re-extract endpoints | FR-PROC-04, FR-META-05 | todo | — |
 | T-047 | Parser golden-file fixtures and timeout/poison tests | ADR-002 | todo | — |
+
+**Status note:** `app/worker.py` provides the Celery app, JSON-only serialization and time limits,
+and Compose runs it; document tasks and named queues remain.
 
 **Deferred:** per-project required metadata fields (FR-VALID-03) — schema reserved in
 `Project.settings.validation`.

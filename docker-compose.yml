@@ -1,0 +1,163 @@
+# Local, one-command stack: PostgreSQL, Redis, MinIO, migrations, API and worker.
+#
+#   docker compose up --build
+#
+# Compose reads a local .env for interpolation if present (see .env.example). Container-to-container
+# URLs are built here, so the host-oriented CLOUDDOC_DATABASE_URL in .env is not injected into the
+# containers. Data survives `docker compose down` in named volumes; use `down -v` to reset.
+
+x-app-environment: &app-environment
+  CLOUDDOC_ENVIRONMENT: ${CLOUDDOC_ENVIRONMENT:-local}
+  CLOUDDOC_DEBUG: "false"
+  CLOUDDOC_SECRET_KEY: ${CLOUDDOC_SECRET_KEY:-local-compose-secret-change-me-0123456789abcdef}
+  CLOUDDOC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-clouddoc}:${POSTGRES_PASSWORD:-clouddoc}@db:5432/${POSTGRES_DB:-clouddoc}
+  CLOUDDOC_REDIS_URL: redis://redis:6379/0
+  CLOUDDOC_CELERY_BROKER_URL: redis://redis:6379/1
+  CLOUDDOC_TRUST_FORWARDED_FOR: "false"
+
+x-minio-credentials: &minio-credentials
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-clouddoc}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-clouddoc-secret}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-clouddoc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clouddoc}
+      POSTGRES_DB: ${POSTGRES_DB:-clouddoc}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment: *minio-credentials
+    volumes:
+      - minio_data:/data
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  # Creates the private bucket once. The API does not read it until the object-storage adapter
+  # (T-026) lands; keeping it here means the stack is ready for that change.
+  minio-init:
+    image: minio/mc:latest
+    environment:
+      <<: *minio-credentials
+      MINIO_BUCKET: ${MINIO_BUCKET:-clouddoc}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD &&
+      mc mb --ignore-existing local/$$MINIO_BUCKET &&
+      mc anonymous set none local/$$MINIO_BUCKET
+      "
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+
+  # Applies Alembic migrations once, before the API and worker start. Same image, different command.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment: *app-environment
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      [
+        "celery",
+        "-A",
+        "app.worker.celery_app",
+        "worker",
+        "--loglevel=INFO",
+        "--concurrency=2",
+      ]
+    environment: *app-environment
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "celery -A app.worker.celery_app inspect ping --timeout 5 | grep -q pong",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

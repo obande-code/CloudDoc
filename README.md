@@ -10,9 +10,10 @@ asynchronous processing and S3-compatible object storage planned for the next mi
 > **Status: PostgreSQL-backed API implemented.** Product requirements, user stories, API
 > specification, architecture and delivery tracker are complete, and the FastAPI application
 > exposes versioned project and document endpoints with validation, consistent errors and Swagger
-> documentation. Persistence runs on PostgreSQL through SQLAlchemy models, repositories and
-> Alembic migrations. Celery workers, metadata extraction and object storage are still to come.
-> See the [roadmap](#roadmap).
+> documentation, JWT authentication with refresh rotation, and Redis-backed rate limiting.
+> Persistence runs on PostgreSQL through SQLAlchemy models, repositories and Alembic migrations,
+> and the whole stack starts with `docker compose up --build`. Processing tasks, metadata
+> extraction and the object-storage adapter are still to come. See the [roadmap](#roadmap).
 
 ---
 
@@ -52,6 +53,33 @@ asynchronous processing and S3-compatible object storage planned for the next mi
 | [Task tracker](TASKS.md) | Live delivery plan and status |
 
 ## Quickstart
+
+### One command (Docker Compose)
+
+Requires Docker Engine or Docker Desktop with Compose v2. No local Python, PostgreSQL, or Redis is
+needed.
+
+```bash
+docker compose up --build
+```
+
+This builds the API image and starts `db` (PostgreSQL 16), `redis`, `minio` (S3-compatible object
+storage, with `minio-init` creating the private `clouddoc` bucket), a one-shot `migrate` service
+that runs `alembic upgrade head`, the `api`, and a Celery `worker`. Database, Redis and MinIO data
+use named volumes, so `docker compose down` keeps data and `docker compose down -v` resets it.
+
+- Swagger UI: <http://localhost:8000/docs>
+- Readiness (used by the container health check): <http://localhost:8000/readyz>
+- MinIO console: <http://localhost:9001> (`clouddoc` / `clouddoc-secret` by default)
+- Follow logs: `docker compose logs -f api worker`
+- Stop: `docker compose down` (add `-v` to delete database, Redis and object data)
+
+Copy [`.env.example`](.env.example) to `.env` to override the development secret, the published
+port (`API_PORT`), or the database credentials (`POSTGRES_*`). Compose builds the internal `db`
+and `redis` URLs itself; the `CLOUDDOC_DATABASE_URL` value in `.env.example` is only for running
+the API directly on the host.
+
+### Local Python environment
 
 Dependencies live in a virtual environment outside the repository and outside iCloud. Create it
 once, then use the same `UV_PROJECT_ENVIRONMENT` for every command:
@@ -121,31 +149,39 @@ any terminal → archived
 CloudDoc/
 ├── app/
 │   ├── main.py                # app factory, middleware, Swagger/OpenAPI
-│   ├── core/                  # settings, errors, request IDs, pagination, tokens
-│   ├── db/                    # declarative base, models, engine and session factory
-│   ├── domain/                # document lifecycle state machine
-│   ├── repositories/          # SQLAlchemy data access
-│   ├── schemas/               # Pydantic request/response models
-│   ├── services/              # business rules and validation
-│   └── api/v1/                # versioned routers and endpoints
+│   ├── worker.py              # Celery application; async task entry point
+│   ├── core/                  # settings, errors, tokens, rate limits, request IDs
+│   ├── api/v1/                # HTTP layer: routers, endpoints, auth dependencies
+│   ├── schemas/               # request/response models at the HTTP boundary
+│   ├── services/              # business rules; no HTTP or SQL
+│   ├── repositories/          # SQLAlchemy queries; flush only, never commit
+│   ├── db/                    # engine, session factory, ORM models and constraints
+│   └── domain/                # document lifecycle state machine
 ├── migrations/                # Alembic revisions
 ├── alembic.ini
 ├── tests/                     # API contract, persistence and authorization tests
-├── docs/                      # requirements, stories, API spec, database, architecture
+├── docs/                      # requirements, stories, API spec, database, security
+├── docker-compose.yml         # API + worker + PostgreSQL + Redis + MinIO + migrations
+├── Dockerfile                 # multi-stage, non-root API image
+├── .dockerignore
 ├── pyproject.toml             # dependencies, pytest and ruff config
 ├── .env.example
 └── TASKS.md
 ```
 
+Request flow is strictly one direction: `api` → `services` → `repositories` → `db`. Services never
+build SQL or HTTP responses, repositories never commit, and `app/api/deps.py::get_session` is the
+single transaction boundary.
+
 ## Roadmap
 
 | Milestone | Scope | State |
 |---|---|---|
-| **M0 — Foundation** | Repo, conventions, CI, Compose stack, health checks | 🟡 App scaffold, PostgreSQL and health probes done; Docker/CI pending |
-| **M1 — Identity** | Register, login, refresh/revoke, roles | 🟡 Register/login/me implemented; refresh/revoke pending |
+| **M0 — Foundation** | Repo, conventions, CI, Compose stack, health checks | 🟢 Compose stack, migrations, volumes, health checks and CI (lint, tests, drift) done; mypy/schema diff pending |
+| **M1 — Identity** | Register, login, refresh/revoke, roles | 🟢 Register/login/refresh/revoke, roles and throttling implemented |
 | **M2 — Projects** | Projects and membership with isolation tests | 🟡 CRUD, membership, archival persisted in PostgreSQL |
 | **M3 — Documents** | Upload, validation, list, download, soft delete | 🟡 PostgreSQL persistence and endpoints done; object storage pending |
-| **M4 — Processing** | Async extraction, retries, reprocess, full history | 🟡 Status/history API only; workers pending |
+| **M4 — Processing** | Async extraction, retries, reprocess, full history | 🟡 Status/history API and Celery worker container; processing tasks pending |
 | **M5 — Hardening** | Metrics, load test, docs polish, v0.1.0 tag | ⬜ Not started |
 
 ## Contributing

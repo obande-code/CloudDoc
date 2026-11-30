@@ -220,6 +220,8 @@ Practices:
    should redact `Authorization`, cookies, and password fields; access tokens are never logged.
 
 `.env.example` is the canonical list of variables an operator must set or consciously default.
+The Docker Compose secret is a development default only; set `CLOUDDOC_SECRET_KEY` before using
+Compose on a shared host, and never commit the resulting `.env`.
 
 ---
 

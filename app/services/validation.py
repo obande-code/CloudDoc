@@ -85,7 +85,9 @@ def sanitize_filename(raw: str | None) -> str:
     return name
 
 
-def _compatible(declared: str, detected: str | None) -> bool:
+def compatible_mime(declared: str, detected: str | None) -> bool:
+    """Whether sniffed bytes are consistent with the declared media type."""
+
     if declared == detected:
         return True
     if declared in ZIP_MIME_TYPES:
@@ -123,7 +125,7 @@ def validate_upload(
 
     if declared in allowed:
         mime_type = declared
-        if not _compatible(declared, detected):
+        if not compatible_mime(declared, detected):
             raise AppError(
                 "MIME_MISMATCH",
                 f"File content does not match the declared type '{declared}'.",

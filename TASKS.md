@@ -48,9 +48,11 @@ Goal: a repository a new contributor can clone, run, and trust.
 | T-010 | Health endpoints `/healthz` and `/readyz` with dependency checks | FR-OPS-01 | done | — |
 | T-011 | Structured JSON logging + `X-Request-ID` middleware | FR-OPS-02 | todo | — |
 
-**Status note:** T-008 ships PostgreSQL, Redis, MinIO (private bucket bootstrap), the API, a Celery
-worker and one-shot migrations, with persistent volumes and health checks. T-009 now runs ruff,
-pytest and the Alembic drift check against PostgreSQL; mypy and the OpenAPI diff remain.
+**Status note:** T-008 ships PostgreSQL, Redis, S3-compatible object storage (private bucket
+bootstrap), the API, a Celery worker and one-shot migrations, with persistent volumes and health
+checks. The object store is Silo, a maintained MinIO-compatible fork pinned by release tag, because
+MinIO's community images are no longer published. T-009 now runs ruff, pytest and the Alembic drift
+check against PostgreSQL; mypy and the OpenAPI diff remain.
 
 **M0 exit criteria:** `docker compose up` serves `/readyz` green; CI runs lint, types and tests on
 every PR; a new contributor can go from clone to passing tests using the README alone.
@@ -102,8 +104,8 @@ Goal: safe ingest, correct storage, permission-checked retrieval.
 
 | ID | Task | Refs | Status | PR |
 |---|---|---|---|---|
-| T-025 | `Document` model, storage key scheme, checksum column | FR-DOC-05 | todo | — |
-| T-026 | Storage adapter (S3-compatible) with streaming upload/download | FR-DOC-07 | todo | — |
+| T-025 | `Document` model, storage key scheme, checksum column | FR-DOC-05 | done | — |
+| T-026 | Storage adapter (S3-compatible) with streaming upload/download | FR-DOC-07 | done | — |
 | T-027 | Multipart upload endpoint with size and MIME allow-list | FR-DOC-01/02/03 | todo | — |
 | T-028 | Magic-byte sniffing and `MIME_MISMATCH` / `EMPTY_FILE` codes | FR-VALID-01/02 | todo | — |
 | T-029 | SHA-256 computation and optional client checksum verification | FR-DOC-04 | todo | — |
@@ -112,9 +114,19 @@ Goal: safe ingest, correct storage, permission-checked retrieval.
 | T-032 | Soft delete + `410 DOCUMENT_DELETED` semantics | FR-DOC-08 | todo | — |
 | T-033 | Checksum dedupe within a project | FR-DOC-09 | todo | — |
 | T-034 | `Idempotency-Key` middleware with 24 h response cache | FR-DOC-10 | todo | — |
-| T-035 | Orphan cleanup job for storage objects without a row | ADR-003 | todo | — |
+| T-035 | Orphan cleanup job for storage objects without a row | ADR-003 | done | — |
 
-**Deferred:** presigned direct upload (US-DOC-08) — design kept compatible via `storage_key`.
+**Status note (object storage):** documents can bypass the API process entirely. A ticket reserves
+the row and returns a presigned `POST` policy pinned to one key, one media type and an exact byte
+range; the client uploads straight to the private bucket; confirmation verifies existence, size,
+media type and magic bytes, records the SHA-256 and ETag, and moves the document through
+`uploaded -> validating -> queued`. Downloads use five-minute presigned GETs. The API authenticates
+as a dedicated identity scoped to object read/write/delete in the bucket, upload tickets expire,
+rejected objects are deleted, and both a per-project and a per-account storage quota are enforced
+when a ticket is issued. A Celery beat schedule
+(`clouddoc.purge_expired_uploads`, every 15 minutes by default) deletes objects whose ticket
+expired before confirmation and archives their rows, retrying next sweep if storage is down.
+Multipart ingest remains available.
 
 ---
 

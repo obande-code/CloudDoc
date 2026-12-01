@@ -21,6 +21,7 @@ from app.core.security import decode_access_token
 from app.db.models import User
 from app.repositories import tokens as token_repo
 from app.repositories import users as user_repo
+from app.storage.s3 import S3Storage
 
 bearer_scheme = HTTPBearer(
     auto_error=False,
@@ -85,7 +86,23 @@ def get_current_user(
     return user
 
 
+def get_storage(request: Request) -> S3Storage | None:
+    """The process-wide object-storage adapter, or ``None`` when no bucket is configured."""
+
+    return getattr(request.app.state, "storage", None)
+
+
+def require_storage(storage: S3Storage | None) -> S3Storage:
+    if storage is None:
+        raise AppError(
+            "STORAGE_UNAVAILABLE",
+            "Object storage is not configured for this deployment.",
+        )
+    return storage
+
+
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
+StorageDep = Annotated[S3Storage | None, Depends(get_storage)]
 SessionDep = Annotated[Session, Depends(get_session)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentClaims = Annotated[dict[str, Any], Depends(get_access_claims)]

@@ -40,6 +40,9 @@ ERROR_CODES: dict[str, tuple[int, str]] = {
     "LAST_OWNER": (409, "A project must retain at least one owner."),
     "PROJECT_ARCHIVED": (409, "The project is archived and cannot accept new documents."),
     "INVALID_STATE": (409, "The requested transition is not allowed from the current state."),
+    "UPLOAD_NOT_PENDING": (409, "No upload is awaiting confirmation for this document."),
+    "UPLOAD_EXPIRED": (409, "The upload window has closed; request a new ticket."),
+    "OBJECT_NOT_STORED": (409, "This document is not stored as an object."),
     "REVISION_CONFLICT": (409, "The resource was modified by another request."),
     "DOCUMENT_DELETED": (410, "The document has been deleted."),
     "BAD_REQUEST": (400, "The request could not be processed."),
@@ -52,6 +55,7 @@ ERROR_CODES: dict[str, tuple[int, str]] = {
     "FILE_TOO_LARGE": (413, "The file exceeds the upload size limit."),
     "UNSUPPORTED_MEDIA_TYPE": (415, "The file type is not supported."),
     "VALIDATION_ERROR": (422, "The request failed validation."),
+    "UPLOAD_MISMATCH": (422, "The uploaded object does not match the upload ticket."),
     "EMPTY_FILE": (422, "The uploaded file is empty."),
     "MIME_MISMATCH": (422, "The file content does not match its declared media type."),
     "CHECKSUM_MISMATCH": (422, "The declared checksum does not match the uploaded bytes."),
@@ -61,6 +65,8 @@ ERROR_CODES: dict[str, tuple[int, str]] = {
     "RATE_LIMITED": (429, "Too many requests; retry later."),
     "INTERNAL_ERROR": (500, "An unexpected error occurred."),
     "DEPENDENCY_UNAVAILABLE": (503, "A required dependency is unavailable."),
+    "STORAGE_UNAVAILABLE": (503, "Object storage is not configured or unreachable."),
+    "STORAGE_QUOTA_EXCEEDED": (507, "The project storage quota has been exhausted."),
 }
 
 _HTTP_EXCEPTION_CODES: dict[int, str] = {
@@ -77,6 +83,7 @@ _HTTP_EXCEPTION_CODES: dict[int, str] = {
     422: "VALIDATION_ERROR",
     429: "RATE_LIMITED",
     503: "DEPENDENCY_UNAVAILABLE",
+    507: "STORAGE_QUOTA_EXCEEDED",
 }
 
 

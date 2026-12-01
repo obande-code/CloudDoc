@@ -5,15 +5,16 @@ Cloud-native document management and processing API.
 CloudDoc gives a team one authoritative place to store documents, validate them, extract their
 metadata, and answer the question *"is this document processed, and did it pass?"* without asking
 a person. It is an API-first platform built with FastAPI on Python 3.11+ and PostgreSQL 16, with
-asynchronous processing and S3-compatible object storage planned for the next milestones.
+S3-compatible object storage for direct uploads and asynchronous processing on the roadmap.
 
 > **Status: PostgreSQL-backed API implemented.** Product requirements, user stories, API
 > specification, architecture and delivery tracker are complete, and the FastAPI application
 > exposes versioned project and document endpoints with validation, consistent errors and Swagger
 > documentation, JWT authentication with refresh rotation, and Redis-backed rate limiting.
 > Persistence runs on PostgreSQL through SQLAlchemy models, repositories and Alembic migrations,
-> and the whole stack starts with `docker compose up --build`. Processing tasks, metadata
-> extraction and the object-storage adapter are still to come. See the [roadmap](#roadmap).
+> documents upload directly to a private S3-compatible bucket through short-lived presigned URLs,
+> and the whole stack starts with `docker compose up --build`. Processing tasks and metadata
+> extraction are still to come. See the [roadmap](#roadmap).
 
 ---
 
@@ -65,19 +66,64 @@ docker compose up --build
 
 This builds the API image and starts `db` (PostgreSQL 16), `redis`, `minio` (S3-compatible object
 storage, with `minio-init` creating the private `clouddoc` bucket), a one-shot `migrate` service
-that runs `alembic upgrade head`, the `api`, and a Celery `worker`. Database, Redis and MinIO data
+that runs `alembic upgrade head`, the `api`, a Celery `worker`, and a `beat` scheduler for periodic
+tasks. Database, Redis and object data
 use named volumes, so `docker compose down` keeps data and `docker compose down -v` resets it.
+
+The `minio` service runs [Silo](https://github.com/pgsty/silo), a maintained AGPL fork of the MinIO
+server pinned by release tag: it speaks the same S3 API, reads the same `MINIO_*` variables, and
+serves the console on the same `9001` port. MinIO's own community images are no longer published
+(removed from Docker Hub, and quay.io rejects anonymous pulls), so the fork keeps one-command
+startup working without a registry login.
 
 - Swagger UI: <http://localhost:8000/docs>
 - Readiness (used by the container health check): <http://localhost:8000/readyz>
 - MinIO console: <http://localhost:9001> (`clouddoc` / `clouddoc-secret` by default)
-- Follow logs: `docker compose logs -f api worker`
+- Follow logs: `docker compose logs -f api worker beat`
 - Stop: `docker compose down` (add `-v` to delete database, Redis and object data)
 
 Copy [`.env.example`](.env.example) to `.env` to override the development secret, the published
 port (`API_PORT`), or the database credentials (`POSTGRES_*`). Compose builds the internal `db`
 and `redis` URLs itself; the `CLOUDDOC_DATABASE_URL` value in `.env.example` is only for running
 the API directly on the host.
+
+### Direct uploads (object storage)
+
+Large files never pass through the API process. Three calls move a document into the private
+bucket, and the API keeps the metadata, checksum and status history in PostgreSQL:
+
+```bash
+# 1. Reserve a document and receive a short-lived presigned POST policy
+curl -s -X POST http://localhost:8000/api/v1/projects/$PROJECT_ID/documents/uploads \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"filename":"invoice.pdf","mime_type":"application/pdf","size_bytes":48213}'
+
+# 2. POST every field from `fields` as form data, then the file part
+curl -X POST "$UPLOAD_URL" \
+  -F "key=$KEY" -F "Content-Type=application/pdf" -F "policy=$POLICY" \
+  -F "x-amz-algorithm=$ALGORITHM" -F "x-amz-credential=$CREDENTIAL" \
+  -F "x-amz-date=$DATE" -F "x-amz-signature=$SIGNATURE" \
+  -F "file=@invoice.pdf;type=application/pdf"
+
+# 3. Confirm: the API verifies the object, records its SHA-256 and queues it
+curl -s -X POST http://localhost:8000/api/v1/documents/$DOCUMENT_ID/upload/complete \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+The `fields` object is provider-specific: send all of it, unchanged, before the file part.
+
+`GET /api/v1/documents/{id}/download-url` returns a five-minute presigned GET. `/content` keeps
+streaming database-backed documents and returns `409 OBJECT_NOT_STORED` for object-backed ones,
+because redirecting an authenticated request would forward the `Authorization` header to
+storage, which S3 rejects. Cost and abuse are bounded at every step: the bucket has no anonymous access and
+the API uses a dedicated identity limited to object read/write/delete in that bucket, the upload
+policy pins one key, the media type and an exact byte-length range (so storage refuses a bigger or
+smaller file), tickets expire, rejected objects are deleted immediately, each project has a hard
+`CLOUDDOC_S3_MAX_PROJECT_BYTES` quota, and each account has a `CLOUDDOC_S3_MAX_USER_BYTES`
+ceiling that spans every project it uploaded into. A scheduled sweep
+(`clouddoc.purge_expired_uploads`, every 15 minutes by default) deletes objects whose ticket
+expired unconfirmed and archives the document row. Multipart
+`POST /projects/{id}/documents` ingest still works and keeps its bytes in PostgreSQL.
 
 ### Local Python environment
 
@@ -156,6 +202,7 @@ CloudDoc/
 │   ├── services/              # business rules; no HTTP or SQL
 │   ├── repositories/          # SQLAlchemy queries; flush only, never commit
 │   ├── db/                    # engine, session factory, ORM models and constraints
+│   ├── storage/               # S3-compatible adapter: presign, head, bounded read, delete
 │   └── domain/                # document lifecycle state machine
 ├── migrations/                # Alembic revisions
 ├── alembic.ini
@@ -180,7 +227,7 @@ single transaction boundary.
 | **M0 — Foundation** | Repo, conventions, CI, Compose stack, health checks | 🟢 Compose stack, migrations, volumes, health checks and CI (lint, tests, drift) done; mypy/schema diff pending |
 | **M1 — Identity** | Register, login, refresh/revoke, roles | 🟢 Register/login/refresh/revoke, roles and throttling implemented |
 | **M2 — Projects** | Projects and membership with isolation tests | 🟡 CRUD, membership, archival persisted in PostgreSQL |
-| **M3 — Documents** | Upload, validation, list, download, soft delete | 🟡 PostgreSQL persistence and endpoints done; object storage pending |
+| **M3 — Documents** | Upload, validation, list, download, soft delete | 🟢 Presigned direct uploads to a private bucket, multipart ingest, verified download and delete |
 | **M4 — Processing** | Async extraction, retries, reprocess, full history | 🟡 Status/history API and Celery worker container; processing tasks pending |
 | **M5 — Hardening** | Metrics, load test, docs polish, v0.1.0 tag | ⬜ Not started |
 

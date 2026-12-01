@@ -14,6 +14,20 @@ x-app-environment: &app-environment
   CLOUDDOC_REDIS_URL: redis://redis:6379/0
   CLOUDDOC_CELERY_BROKER_URL: redis://redis:6379/1
   CLOUDDOC_TRUST_FORWARDED_FOR: "false"
+  # Least-privilege object-storage credentials created by minio-init; never the root account.
+  CLOUDDOC_S3_ENDPOINT_URL: http://minio:9000
+  # Presigned URLs must point at the host-published port, not the internal service name.
+  CLOUDDOC_S3_PUBLIC_ENDPOINT_URL: http://localhost:${MINIO_API_PORT:-9000}
+  CLOUDDOC_S3_REGION: us-east-1
+  CLOUDDOC_S3_BUCKET: ${MINIO_BUCKET:-clouddoc}
+  CLOUDDOC_S3_ACCESS_KEY_ID: ${MINIO_APP_USER:-clouddoc-app}
+  CLOUDDOC_S3_SECRET_ACCESS_KEY: ${MINIO_APP_PASSWORD:-clouddoc-app-secret}
+  CLOUDDOC_S3_FORCE_PATH_STYLE: "true"
+  # Storage ceilings: per project, and per account across all of its projects.
+  CLOUDDOC_S3_MAX_PROJECT_BYTES: ${CLOUDDOC_S3_MAX_PROJECT_BYTES:-5368709120}
+  CLOUDDOC_S3_MAX_USER_BYTES: ${CLOUDDOC_S3_MAX_USER_BYTES:-21474836480}
+  # Sweep interval (seconds) for objects whose upload ticket expired unconfirmed.
+  CLOUDDOC_UPLOAD_CLEANUP_INTERVAL_SECONDS: ${CLOUDDOC_UPLOAD_CLEANUP_INTERVAL_SECONDS:-900}
 
 x-minio-credentials: &minio-credentials
   MINIO_ROOT_USER: ${MINIO_ROOT_USER:-clouddoc}
@@ -49,8 +63,12 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  # S3-compatible object storage. MinIO stopped publishing community images (its Docker Hub
+  # repositories were removed and quay.io now rejects anonymous pulls), so the stack runs Silo:
+  # a maintained AGPL fork of the MinIO server with the same S3 API, MINIO_* variables, ports and
+  # on-disk layout. Images are pinned by release tag, never `:latest`.
   minio:
-    image: minio/minio:latest
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     command: ["server", "/data", "--console-address", ":9001"]
     environment: *minio-credentials
     volumes:
@@ -66,18 +84,28 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  # Creates the private bucket once. The API does not read it until the object-storage adapter
-  # (T-026) lands; keeping it here means the stack is ready for that change.
+  # Creates the private bucket and a least-privilege application identity once. The API signs
+  # presigned POST/GET URLs with that identity, limited to object reads, writes and deletes
+  # inside the bucket, so root credentials are never handed to the app.
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
     environment:
       <<: *minio-credentials
       MINIO_BUCKET: ${MINIO_BUCKET:-clouddoc}
+      MINIO_APP_USER: ${MINIO_APP_USER:-clouddoc-app}
+      MINIO_APP_PASSWORD: ${MINIO_APP_PASSWORD:-clouddoc-app-secret}
     entrypoint: >
       /bin/sh -c "
-      mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD &&
-      mc mb --ignore-existing local/$$MINIO_BUCKET &&
-      mc anonymous set none local/$$MINIO_BUCKET
+      set -e;
+      mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD;
+      mc mb --ignore-existing local/$$MINIO_BUCKET;
+      mc anonymous set none local/$$MINIO_BUCKET;
+      printf '{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:DeleteObject\"],\"Resource\":[\"arn:aws:s3:::%s/*\"]}]}' "$$MINIO_BUCKET" > /tmp/app-policy.json;
+      mc admin policy create local clouddoc-app /tmp/app-policy.json || true;
+      mc admin user add local $$MINIO_APP_USER $$MINIO_APP_PASSWORD || true;
+      mc admin policy attach local clouddoc-app --user $$MINIO_APP_USER || true;
+      info="$$(mc admin user info local $$MINIO_APP_USER)";
+      case "$$info" in *clouddoc-app*) ;; *) echo clouddoc-app-policy-not-attached; exit 1;; esac
       "
     depends_on:
       minio:
@@ -155,6 +183,31 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    restart: unless-stopped
+
+  # Dedicated scheduler for periodic tasks; keeps the schedule out of the worker processes.
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      [
+        "celery",
+        "-A",
+        "app.worker.celery_app",
+        "beat",
+        "--loglevel=INFO",
+        "--schedule=/tmp/celerybeat-schedule",
+      ]
+    environment: *app-environment
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # The image health check probes the API port; a scheduler serves no HTTP.
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
 volumes:

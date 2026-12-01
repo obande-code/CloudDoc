@@ -72,6 +72,28 @@ class Settings(BaseSettings):
 
     max_upload_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
     allowed_mime_types: tuple[str, ...] = DEFAULT_ALLOWED_MIME_TYPES
+
+    # S3-compatible object storage. Without `s3_bucket` the presigned endpoints return 503 and
+    # multipart uploads keep their bytes in PostgreSQL.
+    s3_endpoint_url: str | None = None
+    # Host the client reaches (e.g. http://localhost:9000 behind a port mapping). Presigned URLs
+    # are signed for this endpoint while the API keeps talking to `s3_endpoint_url` internally.
+    s3_public_endpoint_url: str | None = None
+    s3_region: str = "us-east-1"
+    s3_bucket: str | None = None
+    s3_access_key_id: str | None = None
+    s3_secret_access_key: str | None = None
+    # MinIO/Silo cannot serve virtual-hosted style buckets, so path-style is the default.
+    s3_force_path_style: bool = True
+    # Short windows bound the cost of a leaked URL.
+    s3_upload_url_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    s3_download_url_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    # Hard ceilings on stored bytes, enforced when a ticket is issued. The user ceiling spans
+    # every project that account has uploaded into.
+    s3_max_project_bytes: int = Field(default=5 * 1024 * 1024 * 1024, ge=1)
+    s3_max_user_bytes: int = Field(default=20 * 1024 * 1024 * 1024, ge=1)
+    # How often the beat scheduler sweeps objects left behind by unconfirmed uploads.
+    upload_cleanup_interval_seconds: int = Field(default=900, ge=60, le=86_400)
     default_page_size: int = Field(default=25, ge=1, le=100)
     max_page_size: int = Field(default=100, ge=1, le=1000)
 
@@ -96,6 +118,14 @@ class Settings(BaseSettings):
         return normalized
 
     @model_validator(mode="after")
+    def _validate_storage_credentials(self) -> Settings:
+        if bool(self.s3_access_key_id) != bool(self.s3_secret_access_key):
+            raise ValueError(
+                "CLOUDDOC_S3_ACCESS_KEY_ID and CLOUDDOC_S3_SECRET_ACCESS_KEY must be set together."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _reject_unsafe_non_local_settings(self) -> Settings:
         """Fail fast instead of starting a deployment with development-grade auth secrets."""
 
@@ -112,6 +142,10 @@ class Settings(BaseSettings):
             if self.debug:
                 raise ValueError("CLOUDDOC_DEBUG must be false outside development.")
         return self
+
+    @property
+    def storage_enabled(self) -> bool:
+        return bool(self.s3_bucket)
 
     @property
     def is_production(self) -> bool:

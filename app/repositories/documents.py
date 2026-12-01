@@ -103,6 +103,135 @@ def create(
     return document
 
 
+def create_pending(
+    session: Session,
+    *,
+    project_id: uuid.UUID,
+    uploaded_by: uuid.UUID,
+    filename: str,
+    mime_type: str,
+    size_bytes: int,
+    storage_key: str,
+    storage_bucket: str,
+    upload_expires_at: datetime,
+) -> Document:
+    """Reserve a document for a presigned upload; bytes and digest arrive at confirmation."""
+
+    now = utcnow()
+    document = Document(
+        project_id=project_id,
+        uploaded_by=uploaded_by,
+        filename=filename,
+        mime_type=mime_type,
+        size_bytes=size_bytes,
+        checksum=None,
+        content=None,
+        storage_key=storage_key,
+        storage_bucket=storage_bucket,
+        upload_expires_at=upload_expires_at,
+        status="uploaded",
+        revision=1,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(document)
+    session.flush()
+
+    session.add(
+        DocumentMetadata(
+            document_id=document.id,
+            revision=1,
+            status="pending",
+            extractor_version="ingest-1",
+            data={
+                "filename": filename,
+                "mime_type": mime_type,
+                "size_bytes": size_bytes,
+                "checksum": None,
+                "ingest": "direct_upload",
+                "page_count": None,
+            },
+            updated_at=now,
+        )
+    )
+    session.add(
+        StatusEvent(
+            document_id=document.id,
+            from_status=None,
+            to_status="uploaded",
+            actor_id=uploaded_by,
+            reason_code="upload_ticket_issued",
+            revision=1,
+            created_at=now,
+        )
+    )
+    session.flush()
+    return document
+
+
+def list_expired_pending(
+    session: Session, cutoff: datetime, *, limit: int = 500
+) -> list[Document]:
+    """Unconfirmed uploads whose ticket window closed, locked for the cleanup worker."""
+
+    return list(
+        session.scalars(
+            select(Document)
+            .where(
+                Document.status == "uploaded",
+                Document.upload_expires_at.is_not(None),
+                Document.upload_expires_at <= cutoff,
+                Document.deleted_at.is_(None),
+            )
+            .order_by(Document.upload_expires_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+    )
+
+
+def add_validation_results(
+    session: Session, document_id: uuid.UUID, checks: Sequence[dict[str, Any]]
+) -> None:
+    now = utcnow()
+    for check in checks:
+        session.add(
+            ValidationResult(
+                document_id=document_id,
+                rule=check["rule"],
+                outcome=check["outcome"],
+                reason_code=check.get("reason_code"),
+                observed=check.get("observed"),
+                created_at=now,
+            )
+        )
+    session.flush()
+
+
+def sum_size_for_project(session: Session, project_id: uuid.UUID) -> int:
+    """Stored bytes for quota enforcement; pending uploads count at their declared size."""
+
+    total = session.scalar(
+        select(func.coalesce(func.sum(Document.size_bytes), 0)).where(
+            Document.project_id == project_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+    return int(total or 0)
+
+
+def sum_size_for_user(session: Session, user_id: uuid.UUID) -> int:
+    """Stored bytes across every active project this user has uploaded into."""
+
+    total = session.scalar(
+        select(func.coalesce(func.sum(Document.size_bytes), 0)).where(
+            Document.uploaded_by == user_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+    return int(total or 0)
+
+
 def list_for_project(
     session: Session,
     project_id: uuid.UUID,

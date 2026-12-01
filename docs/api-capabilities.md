@@ -20,7 +20,7 @@ depend on. Field-level schemas live in the generated OpenAPI 3.1 document at `/a
 | Projects: create, read, update, archive | ✅ | — |
 | Project membership management | ✅ | — |
 | Document upload (multipart) | ✅ | — |
-| Document upload (presigned URL) | ⚪️ | ✅ |
+| Document upload (presigned URL) | ✅ | — |
 | Idempotent uploads | ✅ | — |
 | List / filter / order documents | ✅ | — |
 | Download original content | ✅ | — |
@@ -258,15 +258,16 @@ project, so authorization is a single predicate: *is this user a member of `docu
 | `POST` | `/projects/{id}/documents` | editor | Multipart upload → `201`, status `queued` |
 | `GET` | `/documents/{id}` | viewer | Full resource incl. current metadata |
 | `GET` | `/documents/{id}/status` | viewer | Minimal status: `status`, `revision`, `updated_at` |
-| `GET` | `/documents/{id}/content` | viewer | Stream original bytes |
+| `GET` | `/documents/{id}/content` | viewer | Stream original bytes (409 for object-backed documents) |
 | `GET` | `/documents/{id}/metadata` | viewer | Extraction result + per-field provenance |
 | `GET` | `/documents/{id}/validation` | viewer | Latest validation result and history |
 | `GET` | `/documents/{id}/history` | viewer | Ordered transition events (cursor-paginated) |
 | `POST` | `/documents/{id}/reprocess` | editor | Re-enqueue pipeline for `failed`/`invalid`. `202` |
 | `POST` | `/documents/{id}/extract` | editor | Re-run extraction only. `202` |
-| `DELETE` | `/documents/{id}` | owner | Soft delete. `204` |
-| `POST` | `/projects/{id}/documents/upload-url` | editor | (Stretch) presigned PUT + `document_id` |
-| `POST` | `/documents/{id}/complete` | editor | (Stretch) finalise presigned upload, verify checksum |
+| `DELETE` | `/documents/{id}` | owner | Soft delete and delete the stored object. `204` |
+| `POST` | `/projects/{id}/documents/uploads` | editor | Reserve a document and return a presigned POST policy + fields. `201` |
+| `POST` | `/documents/{id}/upload/complete` | editor | Verify the stored object, record SHA-256/ETag and queue it. `200` |
+| `GET` | `/documents/{id}/download-url` | viewer | Five-minute presigned GET for the private object |
 
 **Upload**
 
@@ -413,6 +414,9 @@ valid|invalid|failed ──► archived   (project archived or delete)
 | `PROJECT_ARCHIVED` | 409 | Upload to archived project |
 | `INVALID_STATE` | 409 | Illegal transition or action for current status |
 | `REVISION_CONFLICT` | 409 | `If-Match` does not match current revision |
+| `UPLOAD_NOT_PENDING` | 409 | No upload ticket awaiting confirmation |
+| `UPLOAD_EXPIRED` | 409 | Presigned upload window has closed |
+| `OBJECT_NOT_STORED` | 409 | Document has no object key |
 | `DOCUMENT_DELETED` | 410 | Soft-deleted document accessed |
 | `FILE_REQUIRED` | 400 | No file part |
 | `NAME_REQUIRED` | 400 | Empty project name |
@@ -425,9 +429,12 @@ valid|invalid|failed ──► archived   (project archived or delete)
 | `CHECKSUM_MISMATCH` | 422 | Declared vs computed SHA-256 differ |
 | `MISSING_REQUIRED_FIELD` | 422 | Project-required metadata absent |
 | `OBJECT_MISSING` | 422 | Presigned completion with no stored object |
+| `UPLOAD_MISMATCH` | 422 | Object length/media type differs from the ticket |
 | `USER_NOT_FOUND` | 422 | Membership invite to unknown email |
-| `RATE_LIMITED` | 429 | Quota exceeded |
-| `DEPENDENCY_UNAVAILABLE` | 503 | DB/broker/storage down |
+| `RATE_LIMITED` | 429 | Request quota exceeded |
+| `DEPENDENCY_UNAVAILABLE` | 503 | DB/broker down |
+| `STORAGE_UNAVAILABLE` | 503 | Object storage not configured or unreachable |
+| `STORAGE_QUOTA_EXCEEDED` | 507 | Project storage quota exhausted |
 
 ---
 

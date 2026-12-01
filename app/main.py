@@ -19,6 +19,7 @@ from app.core.errors import register_exception_handlers
 from app.core.middleware import RequestIDMiddleware
 from app.core.rate_limit import RateLimitMiddleware, build_limiter
 from app.db.session import build_engine, build_session_factory
+from app.storage.s3 import S3Storage
 
 API_DESCRIPTION = """
 CloudDoc stores documents inside projects, validates their structure on ingest, and exposes a
@@ -91,6 +92,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             close = getattr(limiter, "close", None)
             if callable(close):
                 close()
+        if app.state.storage is not None:
+            app.state.storage.close()
         app.state.engine.dispose()
 
     app = FastAPI(
@@ -123,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = active_settings
     app.state.engine = engine
     app.state.session_factory = session_factory
+    app.state.storage = S3Storage.from_settings(active_settings)
     app.state.request_limiter = build_limiter(
         active_settings,
         limit=active_settings.rate_limit_requests,

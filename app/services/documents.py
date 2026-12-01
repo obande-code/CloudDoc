@@ -73,6 +73,7 @@ def document_to_out(document: Document) -> DocumentOut:
         status=document.status,
         revision=document.revision,
         uploaded_by=str(document.uploaded_by),
+        upload_expires_at=document.upload_expires_at,
         created_at=document.created_at,
         updated_at=document.updated_at,
     )
@@ -231,6 +232,24 @@ def soft_delete_document(session: Session, user_id: UUID, document: Document) ->
         "archived",
         actor_id=user_id,
         reason="document_deleted",
+        enforce=False,
+    )
+    document.deleted_at = utcnow()
+    session.flush()
+
+
+def expire_pending_upload(session: Session, document: Document) -> None:
+    """Archive an unconfirmed upload after its ticket window closed.
+
+    The row is kept for the audit trail but hidden from reads and listings.
+    """
+
+    transition_document(
+        session,
+        document,
+        "archived",
+        actor_id=None,
+        reason="upload_expired",
         enforce=False,
     )
     document.deleted_at = utcnow()

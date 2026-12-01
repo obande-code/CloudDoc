@@ -3,7 +3,7 @@
 - **Engine:** PostgreSQL 16
 - **Access layer:** SQLAlchemy 2.x ORM + repositories, psycopg 3 driver
 - **Migrations:** Alembic (`migrations/`)
-- **Status:** Implemented for v0.1 (document bytes still in PostgreSQL; object storage is next)
+- **Status:** Implemented for v0.1 (multipart bytes in PostgreSQL; direct uploads in object storage)
 
 This document explains the schema that the API actually runs on and the rules that keep it
 consistent. The endpoint contract lives in [api-capabilities.md](./api-capabilities.md).
@@ -99,10 +99,13 @@ erDiagram
 | `uploaded_by` | `uuid` | FK `users.id` `ON DELETE RESTRICT` |
 | `filename` | `varchar(255)` | sanitized on ingest |
 | `mime_type` | `varchar(255)` | validated against magic bytes |
-| `size_bytes` | `bigint` | check `>= 0` |
-| `checksum` | `varchar(80)` | `sha256:<hex>` |
-| `content` | `bytea` | temporary until object storage lands |
-| `storage_key` | `varchar(512)` | reserved for the object-storage adapter |
+| `size_bytes` | `bigint` | check `>= 0`; null while a direct upload is pending |
+| `checksum` | `varchar(80)` | `sha256:<hex>`; null until the object is confirmed |
+| `content` | `bytea` | null for object-backed documents; set by multipart ingest |
+| `storage_key` | `varchar(512)` | object key for direct uploads |
+| `storage_bucket` | `varchar(255)` | bucket that holds the object |
+| `etag` | `varchar(128)` | storage ETag recorded at confirmation |
+| `upload_expires_at` | `timestamptz` | end of the presigned upload window; indexed |
 | `status` | `varchar(20)` | one of the eight lifecycle states, check-constrained |
 | `revision` | `integer` | starts at 1, incremented by every transition |
 | `deleted_at` | `timestamptz` | soft-delete marker |

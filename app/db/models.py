@@ -3,8 +3,8 @@
 Schema decisions:
 
 * UUID primary keys for externally visible resources, so IDs are safe to expose.
-* `content` lives in a BYTEA column for now; the object-storage adapter will move bytes behind
-  `storage_key` without changing the rest of the schema.
+* `content` holds bytes for multipart uploads only. Direct uploads keep bytes in object storage
+  and record `storage_key`, `storage_bucket`, `etag` and `upload_expires_at` here.
 * Document status is a constrained string plus the domain state machine (ADR-004), not a PG enum.
 * `status_events` is append-only; nothing updates or deletes history rows.
 * Partial unique indexes enforce the two business invariants that must not race: one active
@@ -160,10 +160,17 @@ class Document(TimestampMixin, Base):
     )
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     mime_type: Mapped[str] = mapped_column(String(255), nullable=False)
-    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    checksum: Mapped[str] = mapped_column(String(80), nullable=False)
-    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # Nullable for documents awaiting a direct upload: the length and digest are only known once
+    # the object has been confirmed.
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    checksum: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    storage_bucket: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    etag: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    upload_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="queued", server_default="queued"
     )
@@ -198,6 +205,7 @@ class Document(TimestampMixin, Base):
         Index("ix_documents_project_created_at", "project_id", "created_at"),
         Index("ix_documents_project_status", "project_id", "status"),
         Index("ix_documents_project_checksum", "project_id", "checksum"),
+        Index("ix_documents_upload_expires_at", "upload_expires_at"),
     )
 
 

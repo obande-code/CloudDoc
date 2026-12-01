@@ -24,13 +24,64 @@ class DocumentOut(BaseModel):
     project_id: str
     filename: str
     mime_type: str
-    size_bytes: int
-    checksum: str = Field(examples=["sha256:9f2c..."])
+    size_bytes: int | None = Field(
+        default=None, description="Null while a direct upload is still pending confirmation."
+    )
+    checksum: str | None = Field(default=None, examples=["sha256:9f2c..."])
     status: DocumentStatus
     revision: int
     uploaded_by: str
+    upload_expires_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class UploadTicketRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "filename": "invoice-2026-04.pdf",
+                    "mime_type": "application/pdf",
+                    "size_bytes": 48213,
+                }
+            ]
+        }
+    )
+
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(
+        min_length=1,
+        max_length=255,
+        description="Media type the client will send; it is signed into the URL.",
+    )
+    size_bytes: int = Field(
+        gt=0,
+        description="Exact byte length; it is signed into the URL and enforced on confirm.",
+    )
+
+
+class UploadTicketOut(BaseModel):
+    document: DocumentOut
+    upload_url: str = Field(description="Short-lived endpoint for the multipart POST.")
+    method: Literal["POST"] = "POST"
+    fields: dict[str, str] = Field(
+        description=(
+            "Form fields to send before the file part. The policy fixes the key, the media type "
+            "and the exact byte range."
+        )
+    )
+    expires_at: datetime
+
+
+class DownloadUrlOut(BaseModel):
+    url: str = Field(description="Short-lived, single-object GET URL.")
+    method: Literal["GET"] = "GET"
+    expires_at: datetime
+    filename: str
+    mime_type: str
+    size_bytes: int | None = None
+    checksum: str | None = None
 
 
 class DocumentStatusOut(BaseModel):

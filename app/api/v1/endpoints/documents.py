@@ -8,7 +8,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, File, Header, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 
-from app.api.deps import CurrentUser, PageParamsDep, SessionDep, SettingsDep
+from app.api.deps import (
+    CurrentUser,
+    PageParamsDep,
+    SessionDep,
+    SettingsDep,
+    StorageDep,
+    require_storage,
+)
 from app.core.errors import AppError
 from app.core.pagination import paginate
 from app.domain.state import DocumentStatus
@@ -20,9 +27,13 @@ from app.schemas.document import (
     DocumentOut,
     DocumentStatusOut,
     DocumentValidationOut,
+    DownloadUrlOut,
     HistoryPage,
+    UploadTicketOut,
+    UploadTicketRequest,
 )
 from app.services import documents as document_service
+from app.services import uploads as upload_service
 from app.services.access import document_for_user, project_for_user
 from app.services.validation import validate_upload
 
@@ -159,6 +170,123 @@ async def upload_document(
     return result
 
 
+@router.post(
+    "/uploads",
+    status_code=201,
+    response_model=UploadTicketOut,
+    summary="Request a direct-upload URL",
+    description=(
+        "Reserves a document and returns a short-lived presigned `POST` policy. The policy fixes "
+        "the key, the media type and an exact `content-length-range`, so the storage server "
+        "rejects a larger or smaller file before storing it. Send a multipart form with every "
+        "field from `fields`, then the file part, then call "
+        "`POST /documents/{document_id}/upload/complete`.\n\n"
+        "The project must not be archived, the media type must be allowed, the declared length "
+        "must fit `CLOUDDOC_MAX_UPLOAD_BYTES`, and the project must stay under "
+        "`CLOUDDOC_S3_MAX_PROJECT_BYTES`."
+    ),
+    responses={
+        409: {"model": ErrorEnvelope, "description": "Project archived"},
+        413: {"model": ErrorEnvelope, "description": "Declared size exceeds the upload limit"},
+        415: {"model": ErrorEnvelope, "description": "Unsupported media type"},
+        503: {"model": ErrorEnvelope, "description": "Object storage is not configured"},
+        507: {"model": ErrorEnvelope, "description": "Project storage quota exhausted"},
+    },
+)
+def create_upload_ticket(
+    project_id: str,
+    payload: UploadTicketRequest,
+    user: CurrentUser,
+    session: SessionDep,
+    settings: SettingsDep,
+    storage: StorageDep,
+) -> UploadTicketOut:
+    project, _ = project_for_user(session, user, project_id, minimum="editor")
+    ticket = upload_service.create_upload_ticket(
+        session,
+        user_id=user.id,
+        project=project,
+        filename=payload.filename,
+        mime_type=payload.mime_type,
+        size_bytes=payload.size_bytes,
+        storage=require_storage(storage),
+        settings=settings,
+    )
+    return UploadTicketOut(
+        document=document_service.document_to_out(ticket.document),
+        upload_url=ticket.url,
+        fields=ticket.fields,
+        expires_at=ticket.expires_at,
+    )
+
+
+@documents_router.post(
+    "/{document_id}/upload/complete",
+    response_model=DocumentOut,
+    summary="Confirm a direct upload",
+    description=(
+        "Verifies the stored object (existence, exact length, media type and magic bytes), "
+        "records its SHA-256 and ETag, and moves the document to `queued`. A rejected object is "
+        "deleted from the bucket so it cannot keep accruing cost."
+    ),
+    responses={
+        409: {"model": ErrorEnvelope, "description": "No pending upload, or the window expired"},
+        422: {
+            "model": ErrorEnvelope,
+            "description": "Object missing, empty, or content/media type mismatch",
+        },
+        503: {"model": ErrorEnvelope, "description": "Object storage is unavailable"},
+    },
+)
+def confirm_upload(
+    document_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    settings: SettingsDep,
+    storage: StorageDep,
+) -> DocumentOut:
+    document, _, _ = document_for_user(session, user, document_id, minimum="editor")
+    confirmed = upload_service.confirm_upload(
+        session,
+        user_id=user.id,
+        document=document,
+        storage=require_storage(storage),
+        settings=settings,
+    )
+    return document_service.document_to_out(confirmed)
+
+
+@documents_router.get(
+    "/{document_id}/download-url",
+    response_model=DownloadUrlOut,
+    summary="Get a secure download URL",
+    description=(
+        "Returns a short-lived presigned `GET` for the stored object. The bucket stays private; "
+        "the URL is the only way to read the bytes."
+    ),
+    responses={
+        409: {"model": ErrorEnvelope, "description": "Document is not stored as an object"},
+        503: {"model": ErrorEnvelope, "description": "Object storage is unavailable"},
+    },
+)
+def get_download_url(
+    document_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> DownloadUrlOut:
+    document, _, _ = document_for_user(session, user, document_id)
+    presigned = upload_service.presign_download(document, require_storage(storage))
+    return DownloadUrlOut(
+        url=presigned.url,
+        expires_at=presigned.expires_at,
+        filename=document.filename,
+        mime_type=document.mime_type,
+        size_bytes=document.size_bytes,
+        checksum=document.checksum,
+    )
+
+
 @documents_router.get(
     "/{document_id}",
     response_model=DocumentOut,
@@ -185,8 +313,17 @@ def get_document_status(
 @documents_router.get(
     "/{document_id}/content",
     summary="Download the original file",
+    description=(
+        "Streams bytes kept in PostgreSQL. Object-backed documents return `409 "
+        "OBJECT_NOT_STORED`: redirecting an authenticated request to storage would forward the "
+        "`Authorization` header, which S3 rejects, so use `/documents/{id}/download-url`."
+    ),
     response_class=Response,
     responses={
+        409: {
+            "model": ErrorEnvelope,
+            "description": "Document is stored as an object; use the download-url endpoint",
+        },
         200: {
             "description": "The stored bytes",
             "content": {
@@ -199,12 +336,20 @@ def get_document_status(
 )
 def download_content(document_id: str, user: CurrentUser, session: SessionDep) -> Response:
     document, _, _ = document_for_user(session, user, document_id)
+    if document.storage_key is not None:
+        raise AppError(
+            "OBJECT_NOT_STORED",
+            "This document is stored as an object; request a presigned URL from "
+            f"/api/v1/documents/{document.id}/download-url.",
+        )
+
+    content = document.content or b""
     return Response(
-        content=document.content,
+        content=content,
         media_type=document.mime_type,
         headers={
             "Content-Disposition": document_service.content_disposition(document.filename),
-            "Content-Length": str(document.size_bytes),
+            "Content-Length": str(document.size_bytes or len(content)),
             "ETag": f'"{document.checksum}"',
             "Accept-Ranges": "bytes",
         },
@@ -302,11 +447,23 @@ def extract_document(
     summary="Soft-delete a document",
     description=(
         "Requires the project `owner` role. The row and audit trail are retained; the document "
-        "becomes `archived` and disappears from reads and listings."
+        "becomes `archived` and disappears from reads and listings. Any stored object is deleted "
+        "from the bucket."
     ),
-    responses={204: {"description": "Document soft-deleted"}},
+    responses={
+        204: {"description": "Document soft-deleted"},
+        503: {"model": ErrorEnvelope, "description": "Object storage is unavailable"},
+    },
 )
-def delete_document(document_id: str, user: CurrentUser, session: SessionDep) -> Response:
+def delete_document(
+    document_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> Response:
     document, _, _ = document_for_user(session, user, document_id, minimum="owner")
     document_service.soft_delete_document(session, user.id, document)
+    if document.storage_key is not None and storage is not None:
+        # Deleted before the request commits: a storage failure rolls the row back with it.
+        storage.delete(document.storage_key)
     return Response(status_code=204)
